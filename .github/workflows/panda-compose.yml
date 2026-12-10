@@ -27,7 +27,7 @@ on:
         description: 'Git ref (branch, tag, or SHA) of panda-compose'
         required: false
         type: string
-        default: feature/harvester-docker-worker-rucio
+        default: main
       snakemake_version:
         description: 'snakemake version to install in the worker image'
         required: false
@@ -39,7 +39,7 @@ env:
   # `inputs.*` are empty. workflow_dispatch passes its inputs through the
   # per-step env mappings below, overriding these.
   PANDA_COMPOSE_REPO: PanDAWMS/panda-compose
-  PANDA_COMPOSE_REF: feature/harvester-docker-worker-rucio
+  PANDA_COMPOSE_REF: main
   SNAKEMAKE_VERSION: "9.27.1"
   # Pin the Rucio server/client major line: rucio-server:latest (45.x) drops
   # protocol keys the 41.x client expects (KeyError 'prefix' on upload).
