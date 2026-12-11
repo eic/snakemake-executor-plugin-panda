@@ -10,7 +10,7 @@ ARG SNAKEMAKE_VERSION=9.27.1
 # rucio client wheel must match the server line (RUCIO_TAG in the workflow);
 # a 4x client against a 41.x server breaks protocol handling.
 ARG RUCIO_CLIENT_VERSION=rucio==41.5.1
-ARG RUCIO_STORAGE_PLUGIN_VERSION=snakemake-storage-plugin-rucio==0.6.0
+ARG RUCIO_STORAGE_PLUGIN_VERSION=snakemake-storage-plugin-rucio==0.6.1
 
 RUN pip install --quiet --no-cache-dir \
       snakemake==${SNAKEMAKE_VERSION} \
@@ -23,6 +23,7 @@ RUN pip install --quiet --no-cache-dir \
 COPY . /plugin
 RUN pip install --quiet --no-deps /plugin
 
-# Fix the two pinned-storage-plugin bugs (see the patch script's docstring).
+# No-op the pinned storage plugin's raising remove() (see the patch
+# script's docstring; the 0.6.1 release fixed the other two upstream bugs).
 COPY ci/patch_rucio_storage_plugin.py /patch_rucio_storage_plugin.py
 RUN python /patch_rucio_storage_plugin.py

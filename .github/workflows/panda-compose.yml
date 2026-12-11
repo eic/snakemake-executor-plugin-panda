@@ -48,9 +48,11 @@ env:
   # (pip otherwise grabs the newest 4x client, whose protocol handling
   # raises KeyError 'prefix' against a 41.x server).
   RUCIO_CLIENT_VERSION: "rucio==41.5.1"
-  # snakemake-storage-plugin-rucio 0.6.0 is the version proven against this
-  # stack; ci/patch_rucio_storage_plugin.py fixes two of its bugs in place.
-  RUCIO_STORAGE_PLUGIN_VERSION: "snakemake-storage-plugin-rucio==0.6.0"
+  # snakemake-storage-plugin-rucio 0.6.1 is the version proven against this
+  # stack (it carries the upstream fixes for the CLI-timeout cast, PR #22,
+  # and the cache_scope=False inventory crash, PR #8);
+  # ci/patch_rucio_storage_plugin.py no-ops its still-raising remove().
+  RUCIO_STORAGE_PLUGIN_VERSION: "snakemake-storage-plugin-rucio==0.6.1"
   # Stable project name so container names stay <project>-<service>-1
   # regardless of the --project-directory override (same trick as
   # swf-testbed: that override points at ../panda-compose so panda-compose's
@@ -109,7 +111,7 @@ jobs:
       # The harvester queue's containerImage is this worker: the base python
       # image plus this plugin (from the PR checkout, so the test exercises
       # the code under review), snakemake, and the patched rucio storage
-      # plugin (ci/patch_rucio_storage_plugin.py).
+      # plugin (ci/patch_rucio_storage_plugin.py, remove() no-op).
       - name: Build snakemake worker image
         env:
           SNAKEMAKE_VERSION: ${{ inputs.snakemake_version || env.SNAKEMAKE_VERSION }}
@@ -214,9 +216,10 @@ jobs:
           pip install --quiet "snakemake==$SNAKEMAKE_VERSION" \
             "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda" \
             "$RUCIO_STORAGE_PLUGIN_VERSION" "$RUCIO_CLIENT_VERSION"
-          # Patch the HOST-side rucio storage plugin (same two fixes the
-          # worker image bakes in). Runs AFTER rucio.cfg exists: importing
-          # the plugin imports rucio, which loads RUCIO_CONFIG at import time.
+          # Patch the HOST-side rucio storage plugin (same remove() no-op
+          # the worker image bakes in). Runs AFTER rucio.cfg exists:
+          # importing the plugin imports rucio, which loads RUCIO_CONFIG at
+          # import time.
           python3 "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda/ci/patch_rucio_storage_plugin.py"
           cd "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda/tests/integration"
           snakemake \
