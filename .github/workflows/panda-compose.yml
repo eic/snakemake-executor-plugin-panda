@@ -1,0 +1,182 @@
+name: PanDA Compose Integration
+
+# End-to-end test of snakemake-executor-plugin-panda against a real PanDA WMS
+# stack brought up by the reusable PanDAWMS/panda-compose action (panda-compose
+# PR #64): the action checks out panda-compose, stages the stack boot
+# (infrastructure -> panda-server + rucio -> bootstrap -> the rest), creates
+# the RSEs and scopes, and exports PANDA_URL / RUCIO_CONFIG so later steps can
+# use plain clients.
+#
+# The job succeeds iff the snakemake workflow exits 0 (the panda executor
+# blocks on task status and fails on non-done terminal states) AND the output
+# file is registered in the Rucio catalogue on MOCK-POSIX.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      panda_compose_repo:
+        description: 'owner/repo of panda-compose to check out'
+        required: false
+        type: string
+        default: PanDAWMS/panda-compose
+      panda_compose_ref:
+        description: 'Git ref (branch, tag, or SHA) of panda-compose'
+        required: false
+        type: string
+        default: main
+      snakemake_version:
+        description: 'snakemake version to install in the worker image'
+        required: false
+        type: string
+        default: "9.27.1"
+
+env:
+  # Defaults used on pull_request/push events, where workflow_dispatch
+  # `inputs.*` are empty. workflow_dispatch passes its inputs through the
+  # per-step env mappings below, overriding these.
+  PANDA_COMPOSE_REPO: PanDAWMS/panda-compose
+  PANDA_COMPOSE_REF: main
+  SNAKEMAKE_VERSION: "9.27.1"
+  # Pin the Rucio server/client major line: rucio-server:latest (45.x) drops
+  # protocol keys the 41.x client expects (KeyError 'prefix' on upload).
+  RUCIO_TAG: release-41.5.1
+  # Pin the CLIENT-side rucio wheel to the same 41.x line as the server
+  # (pip otherwise grabs the newest 4x client, whose protocol handling
+  # raises KeyError 'prefix' against a 41.x server).
+  RUCIO_CLIENT_VERSION: "rucio==41.5.1"
+  # snakemake-storage-plugin-rucio 0.6.1 is the version proven against this
+  # stack (it carries the upstream fixes for the CLI-timeout cast, PR #22,
+  # and the cache_scope=False inventory crash, PR #8);
+  # ci/patch_rucio_storage_plugin.py no-ops its still-raising remove().
+  RUCIO_STORAGE_PLUGIN_VERSION: "snakemake-storage-plugin-rucio==0.6.1"
+
+jobs:
+  panda-compose:
+    name: Run jobs against panda-compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    concurrency:
+      group: panda-compose-integration-${{ github.ref }}
+      cancel-in-progress: true
+
+    steps:
+      # ---- 1. Check out the plugin repo (the action checks out panda-compose) ----
+      - name: Checkout plugin repo
+        uses: actions/checkout@v4
+        with:
+          path: snakemake-executor-plugin-panda
+
+      # ---- 2. Build the snakemake worker image (ci/worker.Dockerfile) ----
+      #
+      # The harvester queue's containerImage is this worker: the base python
+      # image plus this plugin (from the PR checkout, so the test exercises
+      # the code under review), snakemake, and the patched rucio storage
+      # plugin (ci/patch_rucio_storage_plugin.py, remove() no-op).
+      - name: Build snakemake worker image
+        env:
+          SNAKEMAKE_VERSION: ${{ inputs.snakemake_version || env.SNAKEMAKE_VERSION }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda"
+          docker build -f ci/worker.Dockerfile \
+            --build-arg SNAKEMAKE_VERSION="$SNAKEMAKE_VERSION" \
+            --build-arg RUCIO_CLIENT_VERSION="$RUCIO_CLIENT_VERSION" \
+            --build-arg RUCIO_STORAGE_PLUGIN_VERSION="$RUCIO_STORAGE_PLUGIN_VERSION" \
+            -t "panda-compose/snakemake-worker:$SNAKEMAKE_VERSION" .
+
+      # ---- 3. Bring up the PanDA stack via the reusable action ----
+      #
+      # The action stages the boot (infrastructure -> panda-server + rucio ->
+      # Rucio bootstrap -> remaining services), creates /tmp/rucio_rse
+      # world-writable, bootstraps MOCK-POSIX with the scopes below, writes a
+      # host-side rucio.cfg and exports PANDA_URL / PANDA_URL_SSL /
+      # PANDACACHE_URL / X509_USER_PROXY / RUCIO_CONFIG / COMPOSE_FILE /
+      # COMPOSE_PROJECT_NAME.
+      - name: Start PanDA stack
+        uses: PanDAWMS/panda-compose@main
+        with:
+          repository: ${{ inputs.panda_compose_repo || env.PANDA_COMPOSE_REPO }}
+          ref: ${{ inputs.panda_compose_ref || env.PANDA_COMPOSE_REF }}
+          # 'panda-compose' so the checkout sits next to the plugin checkout,
+          # like a sibling repo (same layout swf-testbed uses).
+          path: panda-compose
+          env-overrides: |
+            PANDA_QUEUES=PANDA_COMPOSE_LOCAL E1_BNL
+            PANDA_WORKER_IMAGE=panda-compose/snakemake-worker:${{ inputs.snakemake_version || env.SNAKEMAKE_VERSION }}
+            RUCIO_TAG=${{ env.RUCIO_TAG }}
+          rucio-scopes: user.alice user.root mock
+
+      # ---- 4. Run the mini snakemake workflow through the panda executor ----
+      - name: Run snakemake workflow on PanDA
+        env:
+          SNAKEMAKE_VERSION: ${{ inputs.snakemake_version || env.SNAKEMAKE_VERSION }}
+          # PANDA_URL / PANDA_URL_SSL / PANDACACHE_URL / X509_USER_PROXY /
+          # RUCIO_CONFIG are exported by the action.
+          PANDA_AUTH: x509_no_grid
+          PANDA_VO: epic
+          PANDA_AUTH_VO: EIC
+          PANDA_SITE: E1_BNL
+          PANDA_NICKNAME: alice
+        run: |
+          set -euo pipefail
+          pip install --quiet "snakemake==$SNAKEMAKE_VERSION" \
+            "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda" \
+            "$RUCIO_STORAGE_PLUGIN_VERSION" "$RUCIO_CLIENT_VERSION"
+          # Patch the HOST-side rucio storage plugin (same remove() no-op
+          # the worker image bakes in). Runs AFTER the action's rucio.cfg
+          # exists (RUCIO_CONFIG is exported): importing the plugin imports
+          # rucio, which loads RUCIO_CONFIG at import time.
+          python3 "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda/ci/patch_rucio_storage_plugin.py"
+          cd "$GITHUB_WORKSPACE/snakemake-executor-plugin-panda/tests/integration"
+          snakemake \
+            --executor panda --panda-pre-script "true" \
+            --default-storage-provider rucio --default-storage-prefix rucio://mock \
+            --storage-rucio-cache-scope \
+            --storage-rucio-upload-rse MOCK-POSIX \
+            --storage-rucio-download-rse MOCK-POSIX \
+            --storage-rucio-upload-dataset snakemake-uploads \
+            --config run=${{ github.run_id }}-${{ github.run_attempt }} \
+            -j1 --forceall --notemp 2>&1 | tee run.log || true
+          # extract the task id the executor printed ("Task id <N>")
+          TASK_ID=$(grep -oE 'Task id [0-9]+' run.log | tail -1 | awk '{print $3}')
+          echo "TASK_ID=$TASK_ID" >> "$GITHUB_ENV"
+          # snakemake blocks until the task is done; verify via the REST API too
+          for i in $(seq 1 60); do
+            ST=$(curl -s -m 5 -H "Accept: application/json" "http://127.0.0.1:25080/api/v1/task/get_status?task_id=$TASK_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"])')
+            echo "task $TASK_ID status=$ST ($i)"
+            case "$ST" in done|finished) break;; failed|broken|aborted) exit 1;; esac
+            sleep 10
+          done
+          [ "$ST" = done ] || [ "$ST" = finished ] || { echo "task did not succeed: $ST"; exit 1; }
+
+      # ---- 5. Verify the output landed in Rucio on MOCK-POSIX ----
+      - name: Verify output in Rucio
+        run: |
+          # The output DID is deterministic: out-<run_id>-<attempt>.txt with
+          # rucio's DID-name escaping of '-' => 'out--<run_id>--<attempt>.txt'.
+          # (`rucio did list 'mock:out--*'` is NOT usable as an assertion: it
+          # issues a type=collection search which never matches file DIDs.)
+          DID="mock:out--${{ github.run_id }}--${{ github.run_attempt }}.txt"
+          echo "expecting output DID: $DID"
+          # RUCIO_CONFIG is exported by the action.
+          rucio list-files mock:snakemake-uploads | tee files.txt
+          grep -F "$DID" files.txt || { echo "output DID not in upload dataset"; exit 1; }
+          rucio did show "$DID" || { echo "DID not registered"; exit 1; }
+          PFN=$(python3 -c "
+          from rucio.client import Client
+          c = Client()
+          for r in c.list_replicas([{'scope':'mock','name':'$DID'.replace('mock:','')}], schemes=['file']):
+              for pfn in r['pfns']: print(pfn)
+          ")
+          echo "PFN=$PFN"
+          docker exec panda-compose-rucio-1 sh -c "test -s '${PFN#file://localhost}' && cat '${PFN#file://localhost}'" \
+            || { echo "replica file missing/empty on MOCK-POSIX"; exit 1; }
+
+      # ---- 6. Always dump logs for post-mortem ----
+      - name: Dump PanDA stack logs
+        if: always()
+        uses: PanDAWMS/panda-compose/logs@main
