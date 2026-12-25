@@ -26,7 +26,7 @@ on:
         description: 'Git ref (branch, tag, or SHA) of panda-compose'
         required: false
         type: string
-        default: action-reusable-staging
+        default: main
       snakemake_version:
         description: 'snakemake version to install in the worker image'
         required: false
@@ -38,9 +38,7 @@ env:
   # `inputs.*` are empty. workflow_dispatch passes its inputs through the
   # per-step env mappings below, overriding these.
   PANDA_COMPOSE_REPO: PanDAWMS/panda-compose
-  # Default ref is the action-reusable-staging branch until PanDAWMS/panda-compose#64
-  # merges; switch to main when it does.
-  PANDA_COMPOSE_REF: action-reusable-staging
+  PANDA_COMPOSE_REF: main
   SNAKEMAKE_VERSION: "9.27.1"
   # Pin the Rucio server/client major line: rucio-server:latest (45.x) drops
   # protocol keys the 41.x client expects (KeyError 'prefix' on upload).
@@ -99,7 +97,7 @@ jobs:
       # PANDACACHE_URL / X509_USER_PROXY / RUCIO_CONFIG / COMPOSE_FILE /
       # COMPOSE_PROJECT_NAME.
       - name: Start PanDA stack
-        uses: PanDAWMS/panda-compose@action-reusable-staging
+        uses: PanDAWMS/panda-compose@main
         with:
           repository: ${{ inputs.panda_compose_repo || env.PANDA_COMPOSE_REPO }}
           ref: ${{ inputs.panda_compose_ref || env.PANDA_COMPOSE_REF }}
@@ -181,4 +179,4 @@ jobs:
       # ---- 6. Always dump logs for post-mortem ----
       - name: Dump PanDA stack logs
         if: always()
-        uses: PanDAWMS/panda-compose/logs@action-reusable-staging
+        uses: PanDAWMS/panda-compose/logs@main
